@@ -10,10 +10,10 @@ This implementation uses the current official TabPFN default checkpoint through 
 
 ## Installation
 
-Python 3.10+; Python 3.11 or 3.12 is recommended for a fresh research environment. For NVIDIA GPUs, install the appropriate CUDA-enabled PyTorch and matching torchvision using the [official PyTorch installer](https://pytorch.org/get-started/locally/) first. Then, from current project root:
+Python 3.10+; Python 3.11 or 3.12 is recommended for a fresh research environment. For NVIDIA GPUs, install the appropriate CUDA-enabled PyTorch and matching torchvision using the [official PyTorch installer](https://pytorch.org/get-started/locally/) first. Then:
 
 ```bash
-pip install timf_tiadapter-py3-none-any.whl
+pip install timf-tiadapter
 ```
 
 The distribution name is `timf-tiadapter`, and the import name is `timf`. The project targets `tabpfn>=10.3,<11` and `tabpfn-extensions>=0.6.3,<0.8`; the upstream source and release APIs were checked on 2026-12-06. See [TabPFN](https://github.com/PriorLabs/TabPFN) and [TabPFN embedding examples](https://github.com/PriorLabs/tabpfn-extensions/tree/main/examples/embedding). The local TabPFN implementation is required; the cloud client cannot return embeddings. Dependency resolution and real weight execution still need an online integration test.
