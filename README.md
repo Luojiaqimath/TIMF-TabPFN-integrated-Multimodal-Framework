@@ -150,7 +150,7 @@ c = TIMFRegressor(tabpfn_kwargs={"ignore_pretraining_limits": False},
 | `max` | Same projection; elementwise max; linear head |
 | `daft` | Tabular-conditioned affine modulation of final image maps, original residual convolution and pooling head |
 
-All four are available with TIMF's fully/frozen visual encoder and TI-Adapter's residual-block adapter. DAFT consumes spatial maps, so it is deliberately incompatible with TI-Adapter's embedding-only visual adapter (which operates after global pooling). A separate backbone formerly instantiated unnecessarily in the TIMF DAFT path was removed; a single encoder supplies the DAFT spatial map. Batch-size-one shape handling was corrected.
+All four are available with TIMF's fully/frozen visual encoder and TI-Adapter's residual-block adapter. 
 
 ```python
 # TIMF frozen reference (TabPFN still frozen)
@@ -166,7 +166,7 @@ rc4 = TIAdapterClassifier(adapter_layers=("layer1", "layer2", "layer3", "layer4"
 no_tab_adapter = TIAdapterClassifier(tabular_adapter=False)
 ```
 
-In `residual` mode, one adapter follows **each residual block** in the selected stages (nine blocks for RCAdapter2), not one adapter per stage. Original visual parameters are frozen for TI-Adapter; new adapter and fusion/prediction parameters are trainable. For frozen backbones, `freeze_backbone_bn=False` retains standard training-mode BatchNorm buffer updates, matching what can be established from the provided source. Set `True` to keep pretrained BatchNorm running statistics fixed while training adapter/fusion BatchNorm normally. The original training helper was not supplied, so the exact original BN policy cannot be confirmed.
+In `residual` mode, one adapter follows **each residual block** in the selected stages (nine blocks for RCAdapter2), not one adapter per stage. Original visual parameters are frozen for TI-Adapter; new adapter and fusion/prediction parameters are trainable. For frozen backbones, `freeze_backbone_bn=False` retains standard training-mode BatchNorm buffer updates, matching what can be established from the provided source. Set `True` to keep pretrained BatchNorm running statistics fixed while training adapter/fusion BatchNorm normally.
 
 ### Training defaults
 
@@ -184,7 +184,6 @@ In `residual` mode, one adapter follows **each residual block** in the selected 
 | `num_workers` | 0 | Portable default; increase on Linux as needed |
 | `validation_fraction` | 0.2 | Configurable replacement for externally prepared validation set |
 
-The original classification script specified cross-entropy, AdamW and StepLR; the original regressor and `train_model` were not supplied. The wrapper completes regression using a single linear output and MSE, and selects checkpoints by validation loss. This is a new documented training implementation, not an assertion that it reproduces the missing original helper. Small final training batches are merged rather than dropping a singleton; this avoids BatchNorm errors and retains rows. No RCLoRA implementation is included in this version because it was absent from the supplied source and not requested.
 
 
 See [CHANGELOG.md](CHANGELOG.md) and [VALIDATION.md](VALIDATION.md) for specific changes and test status.
