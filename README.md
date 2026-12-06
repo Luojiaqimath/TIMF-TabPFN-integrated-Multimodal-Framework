@@ -10,7 +10,7 @@ This implementation uses the current official TabPFN default checkpoint through 
 
 ## Installation
 
-Python 3.10+; Python 3.11 or 3.12 is recommended for a fresh research environment. For NVIDIA GPUs, install the appropriate CUDA-enabled PyTorch and matching torchvision using the [official PyTorch installer](https://pytorch.org/get-started/locally/) first. Then, from the extracted project root:
+Python 3.10+; Python 3.11 or 3.12 is recommended for a fresh research environment. For NVIDIA GPUs, install the appropriate CUDA-enabled PyTorch and matching torchvision using the [official PyTorch installer](https://pytorch.org/get-started/locally/) first. Then, from current project root:
 
 ```bash
 pip install timf_tiadapter-py3-none-any.whl
