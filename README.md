@@ -2,7 +2,7 @@
 
 A research-oriented Python package for **tabular–image multimodal learning** with frozen TabPFN embeddings and a ResNet image encoder. TIMF supports full visual fine-tuning or frozen visual representations. TI-Adapter supports modality-specific parameter-efficient adaptation.
 
-Please refer to the papers "[TIMF: TabPFN-integrated multimodal framework for robust tabular-image learning](https://www.sciencedirect.com/science/article/pii/S0925231226023738?casa_token=KSL92-mjCsYAAAAA:t7o1_s1KF7uxk-3aRFwxtGVG_zQQtxZCtVAxVvfaGEzjP2xSD2k37lsUnX_Zl_N0AnVan_w)" and "[Parameter-Efficient Adapter Tuning for Tabular-Image Multimodal Learning](https://arxiv.org/pdf/2606.11682)" for more details.
+Please refer to the papers "[TIMF: TabPFN-integrated multimodal framework for robust tabular-image learning](https://www.sciencedirect.com/science/article/pii/S0925231226023738?casa_token=KSL92-mjCsYAAAAA:t7o1_s1KF7uxk-3aRFwxtGVG_zQQtxZCtVAxVvfaGEzjP2xSD2k37lsUnX_Zl_N0AnVan_w)" and "[Parameter-Efficient Adapter Tuning for Tabular-Image Multimodal Learning](10.1016/j.neucom.2026.135922)" for more details.
 
 ## Note on TabPFN weights and the published experiments
 
