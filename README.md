@@ -127,7 +127,7 @@ a = TIAdapterClassifier(model_path="auto", image_weights="auto", device="cuda")
 # Use locally downloaded TabPFN-3.5 and ResNet weights
 b = TIAdapterClassifier(
     model_path="/path/to/tabpfn-v3.5-20260909.safetensors",
-    image_weights="/path/to/resnet50.pth", device="cuda", image_size=256,
+    image_weights="/path/to/resnet50.pth", device="cuda", image_size=224,
 )
 
 # Further upstream TabPFN settings, only when needed
@@ -174,7 +174,7 @@ In `residual` mode, one adapter follows **each residual block** in the selected 
 | --- | --- | --- |
 | `backbone` | `resnet50` | Original source |
 | `adapter_hidden_channels` | 16 | Original source for tabular/visual adapters |
-| `image_size` | 224 | Original TIMF script; use 256 for the paper setup |
+| `image_size` | 224 | Original TIMF script |
 | `learning_rate` | 0.001 | Original AdamW LR |
 | `weight_decay` | 0.01 | PyTorch AdamW default |
 | `epochs` | 100 | Original script |
