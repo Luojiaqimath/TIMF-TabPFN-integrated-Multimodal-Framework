@@ -2,7 +2,7 @@
 
 A research-oriented Python package for **tabular–image multimodal learning** with frozen TabPFN embeddings and a ResNet image encoder. TIMF supports full visual fine-tuning or frozen visual representations. TI-Adapter supports modality-specific parameter-efficient adaptation.
 
-Please refer to the papers "[TIMF: TabPFN-integrated multimodal framework for robust tabular-image learning](https://www.sciencedirect.com/science/article/pii/S0925231226023738?casa_token=KSL92-mjCsYAAAAA:t7o1_s1KF7uxk-3aRFwxtGVG_zQQtxZCtVAxVvfaGEzjP2xSD2k37lsUnX_Zl_N0AnVan_w)" and "[Parameter-Efficient Adapter Tuning for Tabular-Image Multimodal Learning](https://www.sciencedirect.com/science/article/pii/S0925231226033205?via%3Dihub)" for more details.
+> Version 0.1.3. See [CHANGELOG.md](CHANGELOG.md) and [VALIDATION.md](VALIDATION.md) for changes, verified tests, and remaining integration checks.
 
 ## Note on TabPFN weights and the published experiments
 
@@ -10,13 +10,15 @@ This implementation uses the current official TabPFN default checkpoint through 
 
 ## Installation
 
-Python 3.10+; Python 3.11 or 3.12 is recommended for a fresh research environment. For NVIDIA GPUs, install the appropriate CUDA-enabled PyTorch and matching torchvision using the [official PyTorch installer](https://pytorch.org/get-started/locally/) first. Then:
+Python 3.10+; Python 3.11 or 3.12 is recommended for a fresh research environment. For NVIDIA GPUs, install the appropriate CUDA-enabled PyTorch and matching torchvision using the [official PyTorch installer](https://pytorch.org/get-started/locally/) first. Then, from the extracted project root:
 
 ```bash
-pip install timf-tiadapter
+python -m pip install .
+# or editable installation for development
+python -m pip install -e '.[dev]'
 ```
 
-The distribution name is `timf-tiadapter`, and the import name is `timf`. The project targets `tabpfn>=10.3,<11` and `tabpfn-extensions>=0.6.3,<0.8`; the upstream source and release APIs were checked on 2026-12-06. See [TabPFN](https://github.com/PriorLabs/TabPFN) and [TabPFN embedding examples](https://github.com/PriorLabs/tabpfn-extensions/tree/main/examples/embedding). The local TabPFN implementation is required; the cloud client cannot return embeddings. Dependency resolution and real weight execution still need an online integration test.
+The distribution name is `timf-tiadapter`, and the import name is `timf`. Once the corresponding release is available on PyPI, install it with `python -m pip install timf-tiadapter==0.1.3`. For benchmark reproducibility, use the pinned package release or Git commit and record the upstream checkpoint and dependency versions. The project targets `tabpfn>=10.3,<11` and `tabpfn-extensions>=0.6.3,<0.8`; the upstream source and release APIs were checked on 2026-12-06. See [TabPFN](https://github.com/PriorLabs/TabPFN) and [TabPFN embedding examples](https://github.com/PriorLabs/tabpfn-extensions/tree/main/examples/embedding). The local TabPFN implementation is required; the cloud client cannot return embeddings. Dependency resolution and real weight execution still need an online integration test.
 
 ## Quick start
 
@@ -27,7 +29,7 @@ from sklearn.model_selection import train_test_split
 from sklearn.metrics import accuracy_score
 import numpy as np
 
-X_tab, X_img, y, _ = make_synthetic(n_samples=500, image_size=64)
+X_tab, X_img, y, _ = make_synthetic(n_samples=120, image_size=64)
 train, test = train_test_split(np.arange(len(y)), test_size=0.2,
                                stratify=y, random_state=42)
 model = TIAdapterClassifier(
@@ -36,7 +38,7 @@ model = TIAdapterClassifier(
     device="auto",               # CUDA when available, otherwise CPU
     model_path="auto",           # current official TabPFN checkpoint
     image_weights="auto",        # torchvision pretrained weights
-    image_size=64, epochs=20, batch_size=32,
+    image_size=64, epochs=3, batch_size=8,
 )
 model.fit(X_tab[train], X_img[train], y[train])
 pred = model.predict(X_tab[test], X_img[test])
@@ -51,9 +53,9 @@ For a regression task:
 from timf import TIMFRegressor
 from sklearn.metrics import mean_squared_error
 
-X_tab, X_img, _, y_reg = make_synthetic(n_samples=500, image_size=64)
+X_tab, X_img, _, y_reg = make_synthetic(n_samples=120, image_size=64)
 reg = TIMFRegressor(fusion="sum", embedding_method="robust",
-                    device="auto", image_size=64, epochs=20, batch_size=32)
+                    device="auto", image_size=64, epochs=3, batch_size=8)
 reg.fit(X_tab[:96], X_img[:96], y_reg[:96])
 y_pred = reg.predict(X_tab[96:], X_img[96:])
 print(mean_squared_error(y_reg[96:], y_pred))
@@ -63,11 +65,16 @@ Both demos use **independently generated tabular features and synthetic RGB imag
 
 ### Interactive Jupyter demo
 
-Open [examples/synthetic_demo.ipynb](examples/synthetic_demo.ipynb) for a synthetic data example. 
+Open [examples/synthetic_demo.ipynb](examples/synthetic_demo.ipynb) for synthetic data visualization, a paired train/test split, classification and regression, and editable model family, fusion, embedding and weight settings. No command-line arguments are needed.
 
-Open [examples/petfinder_demo.ipynb](examples/petfinder_demo.ipynb) for a real data example. 
+From the repository root:
 
-Run the cells in order. The demo defaults to CUDA when available and uses the current official TabPFN weights. Choose `MODEL_VERSION="v3"` or `"v3.5"` for explicit version selection, or specify task-specific local checkpoint paths. The notebook uses real pretrained models; first-run model access is required. CPU execution can be slow. 
+```bash
+python -m pip install -e ".[notebook]"
+jupyter lab examples/synthetic_demo.ipynb
+```
+
+Run the cells in order. The demo defaults to CUDA when available and uses the current official TabPFN weights. Choose `MODEL_VERSION="v3"` or `"v3.5"` for explicit version selection, or specify task-specific local checkpoint paths. Two folds, two estimators and three epochs keep the example smaller than the full research configuration. The notebook uses real pretrained models; first-run model access is required. CPU execution can be slow. Synthetic metrics are illustrative, not a reproduction of the paper.
 
 ## Estimators
 
@@ -84,15 +91,22 @@ All estimators implement:
 - `predict(X_tabular, X_image)` returning shape `(N,)`.
 - `predict_proba(X_tabular, X_image)` for classifiers, returning softmax probabilities in `classes_` order, shape `(N, C)`.
 - `score(X_tabular, X_image, y)` (classification accuracy or regression R²).
-- `get_params`, `set_params`, sklearn `clone`, and fitted attributes `model_`, `tabular_encoder_`, `embedding_dim_`, `history_`, `best_epoch_`, `n_trainable_parameters_`, `n_parameters_`.
+- `get_params`, `set_params`, sklearn `clone`, and fitted attributes `model_`, `tabular_encoder_`, `embedding_dim_`, `history_`, `best_epoch_`, `refit_history_`, `refitted_`, `n_context_samples_`, `n_trainable_parameters_`, `n_parameters_`.
 
+String or non-consecutive integer class labels are supported. Regression is single-target. You may also call `fit((X_tabular, X_image), y)`, `predict((X_tabular, X_image))`, or `score((X_tabular, X_image), y)`. This is a **sklearn-style two-input API**, not a claim of full compatibility with sklearn's single-matrix `Pipeline`, `GridSearchCV`, or estimator checks. For CV/HPO, split paired indices and instantiate/clone models explicitly.
 
 ### Inputs and validation
 
 - Tabular: 2D NumPy array or pandas DataFrame, with rows in the same order as images and labels. TabPFN handles its supported missing values, categorical data, and preprocessing; `categorical_features_indices` is forwarded directly. Upstream OOF extraction may convert DataFrames to arrays; use stable categorical encodings and keep column order identical. No extra standardization is applied.
-- Images: sequence of image paths, PIL images, NumPy `NHWC`/`NCHW` or torch `NCHW` tensors. RGB conversion and resize are applied; use `uint8` [0,255] or floating point [0,1]. Grayscale is expanded to RGB; alpha channels are discarded (PIL images use RGB conversion). The original `Resize` + `ToTensor` preprocessing is retained, without ImageNet normalization. Optional `image_transform` is a deterministic callable on resized CHW float tensors, applied to every split. For ambiguous tiny array shapes, use PIL or CHW torch tensors.
+- Images: sequence of image paths, PIL images, NumPy `NHWC`/`NCHW` or torch `NCHW` tensors. RGB conversion and resize are applied; use `uint8` [0,255] or floating point [0,1]. Grayscale is expanded to RGB; alpha channels are discarded (PIL images use RGB conversion). By default, `image_normalization="none"` preserves the original `Resize` + `ToTensor` preprocessing. Set `image_normalization="imagenet"` for channel-wise ImageNet mean/std normalization, consistently applied to all splits. The optional `image_transform` receives resized CHW float tensors before normalization and is applied on access; stochastic transforms should not be used for validation/test. For ambiguous tiny array shapes, use PIL or CHW torch tensors.
 - Targets: one-dimensional labels or continuous values. No test labels are accepted by `predict`.
-- Internal validation: `validation_fraction=0.2` by default, stratified for classification. Use `validation_fraction=0` to train on all passed data for a fixed number of epochs, or supply `validation_data=(X_tab_val, X_img_val, y_val)`. With validation, the lowest validation-loss model is restored. The TabPFN context includes only the actual training split, not validation or test samples. There is no post-validation refit; a fit with validation uses fewer than all supplied training rows as context.
+- Internal validation: `validation_fraction=0.2` by default, stratified for classification. Use `validation_fraction=0` to train on all passed data for a fixed number of epochs, or supply `validation_data=(X_tab_val, X_img_val, y_val)`. With validation, the lowest validation-loss model is restored. The TabPFN context includes only the actual training split, not validation or test samples. Default `refit=False` restores the best validation checkpoint without refitting; both the neural network and final context use only the inner training subset. With internal validation and `refit=True`, the selected epoch count is used to train a new model on all supplied training rows, and TabPFN OOF embeddings and final context are recomputed from scratch. Held-out test rows are excluded. Explicit external validation cannot be used with `refit=True`; train on the intended rows with `validation_fraction=0, epochs=best_epoch_` if desired. The selected-phase and refit histories are tracked separately.
+
+### Image caching and missing images
+
+- `cache_images=True` (default) eagerly decodes and resizes each train/validation image once per training phase and caches the resized pixels in CPU RAM. The cache is not a feature cache: it does not cache ResNet activations, interfere with gradients, or freeze data augmentation. For prediction (one pass), images are loaded lazily. The cache is local to the fit/phase and is not serialized or persisted across folds.
+- Path/PIL images use lossless RGB uint8 storage; e.g., 10,000 images at 256 × 256 require about 1.83 GiB for the pixel cache, plus Python/tensor overhead. Array/tensor inputs are cached in float32 to preserve the original interpolation values (up to 7.32 GiB for the same number of images). Set `cache_images=False` for low-memory runs. Multiple processes/workers can add memory overhead; start with `num_workers=0`. A refit builds a new cache for its training phase.
+- `missing_image="error"` (default) raises on missing paths or missing values. If placeholder support is needed, `missing_image="zeros"` replaces a missing file, None, NaN, pandas.NA or empty string with a black RGB image before all transforms/normalization. It does not silently swallow corrupt files or permission errors. A placeholder is not an explicitly trained missing-modality mechanism.
 
 ## Three embedding extraction profiles
 
@@ -127,7 +141,7 @@ a = TIAdapterClassifier(model_path="auto", image_weights="auto", device="cuda")
 # Use locally downloaded TabPFN-3.5 and ResNet weights
 b = TIAdapterClassifier(
     model_path="/path/to/tabpfn-v3.5-20260909.safetensors",
-    image_weights="/path/to/resnet50.pth", device="cuda", image_size=224,
+    image_weights="/path/to/resnet50.pth", device="cuda", image_size=256,
 )
 
 # Further upstream TabPFN settings, only when needed
@@ -138,8 +152,8 @@ c = TIMFRegressor(tabpfn_kwargs={"ignore_pretraining_limits": False},
 - `model_path` is passed to the native classifier or regressor. `"auto"` delegates download/cache and checkpoint selection to TabPFN. Preserve the original checkpoint filename because upstream model-version inference may depend on it. `model_version` remains an optional override using upstream `create_default_for_version`; specify either an explicit path or a version, not both. For normal usage, leave `model_version=None` and `model_path="auto"`. The current TabPFN-3.5 checkpoint file is shared by classification and regression; see [official download instructions](https://github.com/PriorLabs/TabPFN#readme).
 - TabPFN weight access may require accepting the relevant license and signing in (or setting `TABPFN_TOKEN` for authorized headless use); see [official instructions](https://github.com/PriorLabs/TabPFN#readme). This package does not bypass gating, change the cache or redistribute weights. Respect the upstream code and checkpoint licenses; the current TabPFN-3.5 weights are subject to a non-commercial license.
 - `image_weights="auto"` uses torchvision's `IMAGENET1K_V2` for ResNet-50 as in the source; other ResNet variants without V2 use their default. A local path must contain a compatible complete torchvision ResNet state dict (including its original FC layer), or a dict with `state_dict`. `image_weights=None` is random initialization for tests. The original FC is replaced after loading. These arguments load **pretrained encoders**, not trained TI-Adapter/TIMF checkpoints. No trained multimodal model weights are bundled.
-- `device="auto"` selects CUDA if available, otherwise CPU; explicit `cuda:0`, `cpu` are accepted. `tabpfn_device` overrides the TabPFN device only. All visual training and inference use `device`. 
-
+- `device="auto"` selects CUDA if available, otherwise CPU; explicit `cuda:0`, `cpu` are accepted. `tabpfn_device` overrides the TabPFN device only. All visual training and inference use `device`. If VRAM is limited, consider `tabpfn_device="cpu"`, a smaller batch size or image size. TabPFN context and fitted embedding extractor are retained for prediction; its GPU allocations may remain resident, unlike the paper's precomputed-embedding-only training measurements. No directly comparable GPU-memory benchmark is claimed here.
+- The underlying ResNet architecture, original residual ConvAdapter (`3x3` dense conv, BN, ReLU, `1x1` conv, BN, residual add), embedding adapter (`Linear-ReLU-Linear`, zero-initialized up projection, residual scale 1), and fusion formulas are retained. **Do not confuse this supplied dense ConvAdapter with a depthwise adapter from other experiments.**
 
 ### Fusion and adaptation options
 
@@ -150,7 +164,7 @@ c = TIMFRegressor(tabpfn_kwargs={"ignore_pretraining_limits": False},
 | `max` | Same projection; elementwise max; linear head |
 | `daft` | Tabular-conditioned affine modulation of final image maps, original residual convolution and pooling head |
 
-All four are available with TIMF's fully/frozen visual encoder and TI-Adapter's residual-block adapter. 
+All four are available with TIMF's fully/frozen visual encoder and TI-Adapter's residual-block adapter. DAFT consumes spatial maps, so it is deliberately incompatible with TI-Adapter's embedding-only visual adapter (which operates after global pooling). A separate backbone formerly instantiated unnecessarily in the TIMF DAFT path was removed; a single encoder supplies the DAFT spatial map. Batch-size-one shape handling was corrected.
 
 ```python
 # TIMF frozen reference (TabPFN still frozen)
@@ -166,7 +180,7 @@ rc4 = TIAdapterClassifier(adapter_layers=("layer1", "layer2", "layer3", "layer4"
 no_tab_adapter = TIAdapterClassifier(tabular_adapter=False)
 ```
 
-In `residual` mode, one adapter follows **each residual block** in the selected stages (nine blocks for RCAdapter2), not one adapter per stage. Original visual parameters are frozen for TI-Adapter; new adapter and fusion/prediction parameters are trainable. For frozen backbones, `freeze_backbone_bn=False` retains standard training-mode BatchNorm buffer updates, matching what can be established from the provided source. Set `True` to keep pretrained BatchNorm running statistics fixed while training adapter/fusion BatchNorm normally.
+In `residual` mode, one adapter follows **each residual block** in the selected stages (nine blocks for RCAdapter2), not one adapter per stage. Original visual parameters are frozen for TI-Adapter; new adapter and fusion/prediction parameters are trainable. For frozen backbones, `freeze_backbone_bn=False` retains standard training-mode BatchNorm buffer updates, matching what can be established from the provided source. Set `True` to keep pretrained BatchNorm running statistics fixed while training adapter/fusion BatchNorm normally. The original training helper was not supplied, so the exact original BN policy cannot be confirmed.
 
 ### Training defaults
 
@@ -174,16 +188,94 @@ In `residual` mode, one adapter follows **each residual block** in the selected 
 | --- | --- | --- |
 | `backbone` | `resnet50` | Original source |
 | `adapter_hidden_channels` | 16 | Original source for tabular/visual adapters |
-| `image_size` | 224 | Original TIMF script |
+| `image_size` | 256 | TI-Adapter paper setup; set 224 for v0.1.2 behavior |
+| `image_normalization` | `none` | Preserve original preprocessing; optional `imagenet` |
+| `cache_images` | `True` | Cache resized training/validation pixels in CPU RAM |
+| `missing_image` | `error` | Optional `zeros` black placeholder |
 | `learning_rate` | 0.001 | Original AdamW LR |
 | `weight_decay` | 0.01 | PyTorch AdamW default |
-| `epochs` | 100 | Original script |
+| `epochs` | 100 | Maximum epochs (or fixed budget without validation) |
+| `early_stopping_patience` | 10 | Stop after 10 epochs without a validation-loss improvement; `None` disables |
 | `scheduler_step_size` / `scheduler_gamma` | 20 / 0.9 | Original StepLR |
 | `batch_size` | 32 | Configurable replacement for missing adaptive batch helper |
 | `random_state` | 42 | Explicit seed for split, PyTorch and TabPFN; configurable |
 | `num_workers` | 0 | Portable default; increase on Linux as needed |
-| `validation_fraction` | 0.2 | Configurable replacement for externally prepared validation set |
+| `validation_fraction` | 0.2 | Internal validation for checkpoint selection |
+| `refit` | `False` | Preserve original validation/no-refit protocol |
 
+The original classification script specified cross-entropy, AdamW and StepLR; the original regressor and `train_model` were not supplied. The wrapper completes regression using a single linear output and MSE, and selects checkpoints by validation loss. This is a new documented training implementation, not an assertion that it reproduces the missing original helper. Small final training batches are merged rather than dropping a singleton; this avoids BatchNorm errors and retains rows. No RCLoRA implementation is included in this version because it was absent from the supplied source and not requested.
 
+## Recommended MulTaBench configuration
+
+Start with **TI-Adapter (RCAdapter2)** rather than benchmarking both variants at once. Both support binary/multiclass classification and single-target regression on aligned tabular and raw image inputs. They are predictive models, not precomputed-image encoders. Use the official benchmark split, passing only the training fold to `fit`; the package handles its internal validation. Keep the test fold exclusively for `predict` / `predict_proba`.
+
+```python
+from timf import TIAdapterClassifier, TIAdapterRegressor
+
+# Select the class according to the dataset task.
+model = TIAdapterClassifier(
+    fusion="cat",
+    finetune_strategy="residual",
+    adapter_layers=("layer3", "layer4"),  # RCAdapter2: nine residual blocks
+    adapter_hidden_channels=16,
+    tabular_adapter=True,
+    embedding_method="concat", n_fold=10, n_estimators=8,
+    model_version="v3.5",  # explicit checkpoint family; pin resolved deps/checkpoint
+    image_weights="auto",  # torchvision ResNet-50 IMAGENET1K_V2
+    image_size=256, image_normalization="none",
+    cache_images=True, missing_image="error",
+    epochs=100, early_stopping_patience=10,
+    validation_fraction=0.2, refit=False,
+    batch_size=32, device="cuda", random_state=42,
+)
+# model.fit(X_tabular_train, image_paths_train, y_train)
+# probabilities = model.predict_proba(X_tabular_test, image_paths_test)
+# regression: use TIAdapterRegressor(...), then predict(...)
+```
+
+TIMF can be added later using `TIMFClassifier` / `TIMFRegressor` with `fusion="cat"` and `finetune_strategy="fully"` (no tabular adapter). Use the same evaluation settings for both. Follow the benchmark's seed policy and explicitly pin dependency versions and weights. `model_version="v3.5"` is shown to avoid silently changing the checkpoint family with future upstream defaults, rather than claiming the configuration reproduces the paper's TabPFN-v3 results. TabPFN and image-data processing costs must be included when evaluating total fit/predict efficiency. The cache reduces repeated I/O and resizing, not the OOF embedding cost or the visual training FLOPs. Cache speedup has not been measured on MulTaBench. 
+
+## Development and publication
+
+```bash
+# Offline unit/CPU smoke tests (no pretrained weights required)
+python -m pytest -q -m 'not integration'
+
+# Real TabPFN tests (requires dependencies, licensed checkpoint access and RAM/VRAM)
+TIMF_REAL_TEST=1 TIMF_TEST_DEVICE=cuda python -m pytest -q -m integration
+# Optional: set TIMF_CLF_PATH and TIMF_REG_PATH to local TabPFN checkpoints.
+
+# Build distributions for installation or eventual PyPI publication
+python -m build
+python -m twine check dist/*
+```
+
+The GitHub Actions workflow runs offline CPU tests and builds the distribution. The package source is MIT-licensed (see [LICENSE](LICENSE)); pretrained weights, dependencies and datasets are separately distributed under their respective terms. GitHub-ready does not mean the repository has been pushed or the package published. To publish the source to an existing repository, copy the contents of this source directory into a fresh clone, preserve any existing tutorials and repository-specific metadata, review the changes, then commit and push. For a new repository, after creating it on GitHub:
+
+```bash
+git init
+git add .
+git commit -m "Initial TIMF and TI-Adapter package"
+git branch -M main
+git remote add origin https://github.com/YOUR_USERNAME/YOUR_REPO.git
+git push -u origin main
+```
+
+### Source tree
+
+```text
+src/timf/
+    __init__.py       # Public API
+    estimators.py     # sklearn-style fit/predict + optimization
+    embedding.py      # Native TabPFN embedding API and aggregation
+    vision.py         # ResNet, embedding and residual-block adapters
+    fusion.py         # Cat, Sum, Max, DAFT
+    models.py         # TIMF/TIAdapter PyTorch networks
+    data.py           # Image preprocessing, CPU cache and aligned datasets
+    synthetic.py      # Paired synthetic dataset
+examples/
+    synthetic_demo.ipynb
+tests/               # Offline and opt-in real integration tests
+```
 
 See [CHANGELOG.md](CHANGELOG.md) and [VALIDATION.md](VALIDATION.md) for specific changes and test status.
