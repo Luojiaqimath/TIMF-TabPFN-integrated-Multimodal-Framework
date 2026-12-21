@@ -188,7 +188,7 @@ In `residual` mode, one adapter follows **each residual block** in the selected 
 | --- | --- | --- |
 | `backbone` | `resnet50` | Original source |
 | `adapter_hidden_channels` | 16 | Original source for tabular/visual adapters |
-| `image_size` | 256 | TI-Adapter paper setup; set 224 for v0.1.2 behavior |
+| `image_size` | 256 | TI-Adapter paper setup |
 | `image_normalization` | `none` | Preserve original preprocessing; optional `imagenet` |
 | `cache_images` | `True` | Cache resized training/validation pixels in CPU RAM |
 | `missing_image` | `error` | Optional `zeros` black placeholder |
