@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.4
+
+- Standardize single-target regression labels for neural-network training by default, using a StandardScaler fitted only on the current training phase. Keep TabPFN context targets in original units and inverse-transform predictions. Refit recomputes the scaler on all provided training rows. Opt out with `target_normalization=False`.
+- Default to ImageNet channel normalization for the pretrained image encoder; use `image_normalization="none"` for earlier preprocessing.
+- Default to freezing original backbone BatchNorm running statistics for frozen/adapter strategies, while keeping new adapter/fusion BatchNorm trainable and retaining full fine-tuning behavior. Opt out with `freeze_backbone_bn=False`.
+- Initialize ConvAdapters as identity mappings by zeroing only the final BatchNorm affine parameters. Use `conv_adapter_init="random"` for the previous initialization. No architecture or parameter-count change.
+- Keep the 10-fold, eight-estimator concatenated OOF embedding protocol and `refit=False` default. Recommend explicit `refit=True` where full training-fold use justifies the extra cost. First/mean/concat ablations remain available.
+- Extend tests and documentation; no new benchmark performance claim.
+
 ## 0.1.3
 
 - Publishable source layout and MIT license for the package code; upstream weights retain their own terms.
