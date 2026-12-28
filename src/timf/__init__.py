@@ -3,6 +3,6 @@ from .estimators import TIMFClassifier, TIMFRegressor, TIAdapterClassifier, TIAd
 from .embedding import TabularEncoder, aggregate_embeddings
 from .models import TIMFNetwork, TIAdapterNetwork
 
-__version__ = "0.1.3"
+__version__ = "0.1.4"
 __all__ = ["TIMFClassifier", "TIMFRegressor", "TIAdapterClassifier", "TIAdapterRegressor",
            "TabularEncoder", "aggregate_embeddings", "TIMFNetwork", "TIAdapterNetwork"]

@@ -9,7 +9,7 @@ from torch.utils.data import DataLoader
 from sklearn.base import BaseEstimator, ClassifierMixin, RegressorMixin
 from sklearn.metrics import accuracy_score, r2_score
 from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import LabelEncoder
+from sklearn.preprocessing import LabelEncoder, StandardScaler
 from sklearn.utils.validation import check_is_fitted
 from .data import PairedDataset, TrainingBatches, take_rows
 from .embedding import TabularEncoder
@@ -54,13 +54,14 @@ class _BaseMultimodal(BaseEstimator):
                  n_fold=None, n_estimators=None, model_path="auto", model_version=None, image_weights="auto",
                  categorical_features_indices=None, backbone="resnet50", finetune_strategy=None,
                  adapter_layers=("layer3", "layer4"), adapter_hidden_channels=16,
-                 tabular_adapter=True, freeze_backbone_bn=False, device="auto", tabpfn_device=None,
+                 tabular_adapter=True, freeze_backbone_bn=True, device="auto", tabpfn_device=None,
                  image_size=256, batch_size=32, epochs=100, learning_rate=0.001,
                  weight_decay=0.01, scheduler_step_size=20, scheduler_gamma=0.9,
                  validation_fraction=0.2, random_state=42, num_workers=0,
                  tabpfn_kwargs=None, image_transform=None, verbose=0,
-                 image_normalization="none", cache_images=True, missing_image="error",
-                 refit=False, early_stopping_patience=10):
+                 image_normalization="imagenet", cache_images=True, missing_image="error",
+                 refit=False, early_stopping_patience=10,
+                 target_normalization=True, conv_adapter_init="identity"):
         self.fusion = fusion
         self.embedding_method = embedding_method
         self.embedding_aggregation = embedding_aggregation
@@ -96,6 +97,8 @@ class _BaseMultimodal(BaseEstimator):
         self.missing_image = missing_image
         self.refit = refit
         self.early_stopping_patience = early_stopping_patience
+        self.target_normalization = target_normalization
+        self.conv_adapter_init = conv_adapter_init
 
     def _build_tabular_encoder(self):
         return TabularEncoder(task=self._task, method=self.embedding_method, n_fold=self.n_fold,
@@ -114,7 +117,8 @@ class _BaseMultimodal(BaseEstimator):
         return TIAdapterNetwork(**common, adapter_layers=self.adapter_layers,
                                 adapter_hidden_channels=self.adapter_hidden_channels,
                                 finetune_strategy=self.finetune_strategy or "residual",
-                                tabular_adapter=self.tabular_adapter)
+                                tabular_adapter=self.tabular_adapter,
+                                conv_adapter_init=self.conv_adapter_init)
 
     def _encode_targets(self, y):
         y = np.asarray(y)
@@ -122,9 +126,22 @@ class _BaseMultimodal(BaseEstimator):
             raise ValueError("y must be a one-dimensional array")
         if self._task == "classification":
             return self.label_encoder_.transform(y).astype(np.int64)
-        y = y.astype(np.float32)
+        # Keep regression targets in original units for the TabPFN context.
+        # Fit downstream scaling in float64 before converting neural labels.
+        y = y.astype(np.float64)
         if not np.isfinite(y).all():
             raise ValueError("Regression targets must be finite")
+        return y
+
+    def _neural_targets(self, y, scaler):
+        if self._task == "classification":
+            return y
+        if scaler is not None:
+            y = scaler.transform(y.reshape(-1, 1)).ravel()
+        with np.errstate(over="ignore", invalid="ignore"):
+            y = y.astype(np.float32)
+        if not np.isfinite(y).all():
+            raise ValueError("Neural regression targets must be finite in float32; check target scale")
         return y
 
     def _loader(self, images, embeddings, y=None, training=False):
@@ -147,6 +164,10 @@ class _BaseMultimodal(BaseEstimator):
             raise ValueError("fusion must be cat/concat, sum, max or daft")
         if self.image_normalization not in ("none", "imagenet"):
             raise ValueError("image_normalization must be 'none' or 'imagenet'")
+        if not isinstance(self.target_normalization, (bool, np.bool_)):
+            raise ValueError("target_normalization must be True or False")
+        if self.conv_adapter_init not in ("identity", "random"):
+            raise ValueError("conv_adapter_init must be 'identity' or 'random'")
         if self.missing_image not in ("error", "zeros"):
             raise ValueError("missing_image must be 'error' or 'zeros'")
         if self.early_stopping_patience is not None and (
@@ -174,7 +195,9 @@ class _BaseMultimodal(BaseEstimator):
         By default the fitted context excludes validation rows. With refit=True,
         internal validation chooses the epoch count, then a fresh encoder and
         network train on all passed rows. Explicit external validation is never
-        included in refit. No test data/labels are requested.
+        included in refit. Regression target scaling is fit on the current
+        training phase only; TabPFN still receives original-scale targets.
+        No test data/labels are requested.
         """
         if y is None and X_image is not None and isinstance(X_tabular, tuple) and len(X_tabular) == 2:
             y, X_image = X_image, None
@@ -188,7 +211,7 @@ class _BaseMultimodal(BaseEstimator):
                              "for external validation, refit explicitly on the desired rows "
                              "with validation_fraction=0 and epochs=best_epoch_")
         # A failed re-fit must not leave the previous fitted model marked as valid.
-        for attr in ("model_", "classes_", "label_encoder_", "tabular_encoder_"):
+        for attr in ("model_", "classes_", "label_encoder_", "tabular_encoder_", "target_scaler_"):
             if hasattr(self, attr):
                 delattr(self, attr)
         self.device_ = resolve_device(self.device)
@@ -227,7 +250,9 @@ class _BaseMultimodal(BaseEstimator):
             criterion = nn.MSELoss()
         self.refit_history_ = []
         self.refitted_ = False
-        model, encoder, dim, history, best_epoch = self._train_phase(train, val, outputs, criterion, self.epochs)
+        model, encoder, dim, history, best_epoch, target_scaler = self._train_phase(
+            train, val, outputs, criterion, self.epochs
+        )
         self.history_ = history
         self.best_epoch_ = best_epoch
         if self.refit:
@@ -235,7 +260,7 @@ class _BaseMultimodal(BaseEstimator):
             # The final context and OOF embeddings must be recomputed together.
             del model, encoder
             self._reset_random_state()
-            model, encoder, dim, self.refit_history_, _ = self._train_phase(
+            model, encoder, dim, self.refit_history_, _, target_scaler = self._train_phase(
                 (X_tabular, X_image, y), None, outputs, criterion, best_epoch
             )
             self.refitted_ = True
@@ -247,19 +272,28 @@ class _BaseMultimodal(BaseEstimator):
         self.n_parameters_ = sum(p.numel() for p in model.parameters())
         self.embedding_dim_ = dim
         self.tabular_encoder_ = encoder
+        self.target_scaler_ = target_scaler
         self.model_ = model
         return self
 
     def _train_phase(self, train, val, outputs, criterion, epochs):
         xt, xi, yt = train
         yt = self._encode_targets(yt)
+        target_scaler = None
+        if self._task == "regression" and self.target_normalization:
+            target_scaler = StandardScaler().fit(yt.reshape(-1, 1))
+        # For compatibility with v0.1.3 when scaling is disabled, keep its
+        # float32 raw-target input. Otherwise keep the original-scale targets
+        # at float64; only the downstream labels are standardized.
+        train_labels = self._neural_targets(yt, target_scaler)
+        context_y = yt if target_scaler is not None else train_labels
         encoder = self._build_tabular_encoder()
-        train_emb = encoder.fit_transform(xt, yt)
-        train_loader = self._loader(xi, train_emb, yt, training=True)
+        train_emb = encoder.fit_transform(xt, context_y)
+        train_loader = self._loader(xi, train_emb, train_labels, training=True)
         val_loader = None
         if val is not None:
             xv, iv, yv = val
-            yv = self._encode_targets(yv)
+            yv = self._neural_targets(self._encode_targets(yv), target_scaler)
             val_loader = self._loader(iv, encoder.transform(xv), yv)
         model = self._build_network(outputs, train_emb.shape[1]).to(self.device_)
         parameters = [p for p in model.parameters() if p.requires_grad]
@@ -289,7 +323,7 @@ class _BaseMultimodal(BaseEstimator):
                 break
         if best_state is not None:
             model.load_state_dict(best_state)
-        return model, encoder, train_emb.shape[1], history, best_epoch
+        return model, encoder, train_emb.shape[1], history, best_epoch, target_scaler
 
     def _epoch(self, model, loader, criterion, optimizer=None):
         total, count = 0.0, 0
@@ -331,7 +365,13 @@ class _BaseMultimodal(BaseEstimator):
 
     def predict(self, X_tabular, X_image=None):
         output = self._outputs(X_tabular, X_image)
-        return self.classes_[output.argmax(axis=1)] if self._task == "classification" else output
+        if self._task == "classification":
+            return self.classes_[output.argmax(axis=1)]
+        scaler = getattr(self, "target_scaler_", None)
+        if scaler is not None:
+            # Undo the training-space transform in float64 and preserve (N,).
+            output = scaler.inverse_transform(output.astype(np.float64).reshape(-1, 1)).ravel()
+        return output
 
     def score(self, X_tabular, X_image=None, y=None, sample_weight=None):
         if y is None and isinstance(X_tabular, tuple) and len(X_tabular) == 2:

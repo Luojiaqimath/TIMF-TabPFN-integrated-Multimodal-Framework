@@ -25,30 +25,38 @@ def load_resnet(backbone="resnet50", weights="auto"):
 
 
 class ConvAdapter(nn.Module):
-    def __init__(self, channels, hidden_channels=16):
+    def __init__(self, channels, hidden_channels=16, conv_adapter_init="identity"):
         super().__init__()
+        if conv_adapter_init not in ("identity", "random"):
+            raise ValueError("conv_adapter_init must be 'identity' or 'random'")
         self.adapter = nn.Sequential(
             nn.Conv2d(channels, hidden_channels, 3, stride=1, padding=1, dilation=1, groups=1),
             nn.BatchNorm2d(hidden_channels), nn.ReLU(inplace=True),
             nn.Conv2d(hidden_channels, channels, 1, stride=1, padding=0),
             nn.BatchNorm2d(channels),
         )
+        if conv_adapter_init == "identity":
+            # Zero the final BN affine transform, not the convolutions.
+            # The residual branch starts at zero while its BN remains trainable.
+            nn.init.zeros_(self.adapter[-1].weight)
+            nn.init.zeros_(self.adapter[-1].bias)
 
     def forward(self, x):
         return x + self.adapter(x)
 
 
 class AdaptedBlock(nn.Module):
-    def __init__(self, block, out_channels, hidden_channels=16):
+    def __init__(self, block, out_channels, hidden_channels=16, conv_adapter_init="identity"):
         super().__init__()
         self.block = block
-        self.adapter = ConvAdapter(out_channels, hidden_channels)
+        self.adapter = ConvAdapter(out_channels, hidden_channels, conv_adapter_init)
 
     def forward(self, x):
         return self.adapter(self.block(x))
 
 
-def add_conv_adapters_to_resnet50(model, adapter_layers=("layer3", "layer4"), hidden_channels=16):
+def add_conv_adapters_to_resnet50(model, adapter_layers=("layer3", "layer4"), hidden_channels=16,
+                                 conv_adapter_init="identity"):
     if len(set(adapter_layers)) != len(adapter_layers):
         raise ValueError("adapter_layers contains duplicates")
     for name in adapter_layers:
@@ -57,7 +65,9 @@ def add_conv_adapters_to_resnet50(model, adapter_layers=("layer3", "layer4"), hi
         blocks = getattr(model, name)
         if any(not hasattr(b, "bn3") for b in blocks):
             raise ValueError("RCAdapter requires ResNet bottleneck blocks (e.g. ResNet-50)")
-        setattr(model, name, nn.Sequential(*(AdaptedBlock(b, b.bn3.num_features, hidden_channels) for b in blocks)))
+        setattr(model, name, nn.Sequential(*(
+            AdaptedBlock(b, b.bn3.num_features, hidden_channels, conv_adapter_init) for b in blocks
+        )))
     return model
 
 
@@ -80,7 +90,8 @@ class Adapter(nn.Module):
 class ImageEncoder(nn.Module):
     """One backbone, exposing pooled vectors and spatial maps for DAFT."""
     def __init__(self, backbone="resnet50", finetune_strategy="fully", weights="auto",
-                 adapter_layers=("layer3", "layer4"), hidden_channels=16, freeze_backbone_bn=False):
+                 adapter_layers=("layer3", "layer4"), hidden_channels=16, freeze_backbone_bn=True,
+                 conv_adapter_init="identity"):
         super().__init__()
         if finetune_strategy not in ("fully", "frozen", "embedding", "residual"):
             raise ValueError("Invalid finetune_strategy")
@@ -94,8 +105,11 @@ class ImageEncoder(nn.Module):
         if finetune_strategy == "residual":
             if not adapter_layers:
                 raise ValueError("Residual adaptation requires at least one stage")
-            add_conv_adapters_to_resnet50(self.encoder, adapter_layers, hidden_channels)
+            add_conv_adapters_to_resnet50(self.encoder, adapter_layers, hidden_channels, conv_adapter_init)
         self.image_adapter = Adapter(self.feature_dim, hidden_channels) if finetune_strategy == "embedding" else nn.Identity()
+        # Apply the frozen-BN policy immediately, even for low-level users who
+        # perform a forward pass before their first explicit model.train().
+        self.train(self.training)
 
     def train(self, mode=True):
         super().train(mode)

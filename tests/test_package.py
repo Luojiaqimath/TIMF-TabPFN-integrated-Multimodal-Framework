@@ -12,7 +12,7 @@ from timf import (TIMFClassifier, TIMFRegressor, TIAdapterClassifier, TIAdapterR
                   TIMFNetwork, TIAdapterNetwork, aggregate_embeddings, TabularEncoder)
 from timf.data import prepare_image, TrainingBatches
 from timf.synthetic import make_synthetic
-from timf.vision import AdaptedBlock, load_resnet
+from timf.vision import AdaptedBlock, ConvAdapter, load_resnet
 
 
 def setup_module():
@@ -284,7 +284,9 @@ def test_validation_refit_and_early_stopping(fake_tabpfn, estimator, refit, monk
 
 def test_defaults_and_refit_validation_guard():
     m = TIAdapterClassifier()
-    assert m.image_size == 256 and m.image_normalization == "none"
+    assert m.image_size == 256 and m.image_normalization == "imagenet"
+    assert m.freeze_backbone_bn and m.target_normalization
+    assert m.conv_adapter_init == "identity"
     assert m.cache_images and not m.refit and m.missing_image == "error"
     assert m.early_stopping_patience == 10
     assert clone(m).get_params() == m.get_params()
@@ -294,3 +296,176 @@ def test_defaults_and_refit_validation_guard():
     with pytest.raises(ValueError, match="internal validation"):
         TIAdapterClassifier(refit=True).fit(x[:8], im[:8], y[:8],
                                            validation_data=(x[8:], im[8:], y[8:]))
+
+
+def test_identity_conv_adapter_and_gradients():
+    torch.manual_seed(7)
+    x = torch.rand(3, 8, 8, 8)
+    adapter = ConvAdapter(8, 4)
+    for train in (True, False):
+        adapter.train(train)
+        torch.testing.assert_close(adapter(x), x, rtol=0, atol=0)
+    adapter.train()
+    opt = torch.optim.SGD(adapter.parameters(), lr=0.1)
+    adapter(x).square().mean().backward()
+    assert adapter.adapter[-1].weight.grad.abs().sum() > 0
+    opt.step()
+    opt.zero_grad()
+    adapter(x).square().mean().backward()
+    assert adapter.adapter[0].weight.grad.abs().sum() > 0
+    assert all(p.requires_grad for p in adapter.parameters())
+    legacy = ConvAdapter(8, 4, conv_adapter_init="random")
+    torch.testing.assert_close(legacy.adapter[-1].weight, torch.ones(8))
+    assert not torch.equal(legacy(x), x)
+    with pytest.raises(ValueError, match="conv_adapter_init"):
+        ConvAdapter(8, 4, conv_adapter_init="invalid")
+
+
+def test_identity_network_and_backbone_bn_policy():
+    torch.manual_seed(123)
+    model = TIAdapterNetwork(1, 5, image_weights=None)
+    assert not model.image_encoder.encoder.bn1.training
+    model.train()
+    enc = model.image_encoder.encoder
+    blocks = [b for b in enc.modules() if isinstance(b, AdaptedBlock)]
+    assert len(blocks) == 9
+    adapter_bns = [m for b in blocks for m in b.adapter.modules()
+                   if isinstance(m, torch.nn.BatchNorm2d)]
+    backbone_bns = [m for m in enc.modules() if isinstance(m, torch.nn.BatchNorm2d)
+                    and m not in adapter_bns]
+    assert all(not bn.training for bn in backbone_bns)
+    assert all(bn.training for bn in adapter_bns)
+    assert all(not bn.weight.requires_grad for bn in backbone_bns)
+    assert all(bn.weight.requires_grad for bn in adapter_bns)
+    x = torch.rand(2, 3, 64, 64)
+    before = [(bn.running_mean.clone(), bn.running_var.clone(), bn.num_batches_tracked.clone())
+              for bn in backbone_bns]
+    with torch.no_grad():
+        model(x, torch.rand(2, 5))
+    for bn, (mean, var, count) in zip(backbone_bns, before):
+        torch.testing.assert_close(bn.running_mean, mean)
+        torch.testing.assert_close(bn.running_var, var)
+        torch.testing.assert_close(bn.num_batches_tracked, count)
+    assert all(bn.num_batches_tracked.item() == 1 for bn in adapter_bns)
+    model.eval().train()
+    assert all(not bn.training for bn in backbone_bns)
+    assert all(bn.training for bn in adapter_bns)
+    # The option reaches each residual block, including legacy random init.
+    legacy = TIAdapterNetwork(1, 5, image_weights=None, freeze_backbone_bn=False,
+                              conv_adapter_init="random").train()
+    assert sum(p.numel() for p in model.parameters()) == sum(p.numel() for p in legacy.parameters())
+    assert sum(p.numel() for p in model.parameters() if p.requires_grad) == sum(
+        p.numel() for p in legacy.parameters() if p.requires_grad
+    )
+    assert legacy.image_encoder.encoder.bn1.training
+    for block in legacy.image_encoder.encoder.modules():
+        if isinstance(block, AdaptedBlock):
+            assert torch.all(block.adapter.adapter[-1].weight == 1)
+    # A fully fine-tuned backbone must not freeze BN even with the default flag.
+    full = TIMFNetwork(1, 5, backbone="resnet18", image_weights=None).train()
+    assert full.image_encoder.encoder.bn1.training
+    assert full.image_encoder.encoder.bn1.weight.requires_grad
+    frozen = TIMFNetwork(1, 5, backbone="resnet18", image_weights=None,
+                         finetune_strategy="frozen").train()
+    assert not frozen.image_encoder.encoder.bn1.training
+
+
+@pytest.mark.parametrize("estimator", [TIMFRegressor, TIAdapterRegressor])
+@pytest.mark.parametrize("refit", [False, True])
+def test_target_scaling_phase_context_and_inverse(fake_tabpfn, estimator, refit, monkeypatch):
+    from sklearn.preprocessing import StandardScaler
+    calls, _, _ = fake_tabpfn
+    x, im, _, _ = make_synthetic(20, 32, 42)
+    # Large offset and variation: float32 conversion before scaling loses precision.
+    y = 1e8 + np.arange(20, dtype=np.float64) * 1.25
+    m = estimator(image_size=32, image_weights=None, n_fold=2, n_estimators=2,
+                  epochs=2, batch_size=4, refit=refit, device="cpu")
+
+    class ConstantHead(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.value = torch.nn.Parameter(torch.tensor(0.0))
+        def forward(self, images, tables):
+            return self.value.expand(len(images), 1)
+
+    monkeypatch.setattr(m, "_build_network", lambda outputs, features: ConstantHead())
+    labels = []
+    def capture_epoch(model, loader, criterion, optimizer=None):
+        labels.append((optimizer is not None, loader.dataset.labels.cpu().numpy().copy()))
+        if optimizer is not None:
+            optimizer.step()  # no gradients: only satisfy the scheduler's step order
+        return 1.0
+    monkeypatch.setattr(m, "_epoch", capture_epoch)
+    m.fit(x[:16], im[:16], y[:16])
+    fits = [c for c in calls if c[0] == "fit_transform"]
+    validation_x = next(c[1] for c in calls if c[0] == "transform")
+    by_row = {tuple(row): label for row, label in zip(x, y)}
+    train_raw = np.array([by_row[tuple(row)] for row in fits[0][1]])
+    val_raw = np.array([by_row[tuple(row)] for row in validation_x])
+    # Context must see raw targets; validation must share the train-only scaler.
+    np.testing.assert_array_equal(fits[0][2], train_raw)
+    selection_scaler = StandardScaler().fit(train_raw[:, None])
+    np.testing.assert_allclose(labels[0][1], selection_scaler.transform(train_raw[:, None]).ravel(), rtol=1e-6)
+    np.testing.assert_allclose(labels[1][1], selection_scaler.transform(val_raw[:, None]).ravel(), rtol=1e-6)
+    assert labels[0][1].dtype == np.float32
+    assert m.best_epoch_ == 1
+    if refit:
+        np.testing.assert_array_equal(fits[1][2], y[:16])
+        expected = StandardScaler().fit(y[:16, None])
+        np.testing.assert_allclose(labels[-1][1], expected.transform(y[:16, None]).ravel(), rtol=1e-6)
+    else:
+        expected = selection_scaler
+    np.testing.assert_allclose(m.target_scaler_.mean_, expected.mean_)
+    np.testing.assert_allclose(m.target_scaler_.scale_, expected.scale_)
+    # Known normalized prediction mapped back into original units, including N=1.
+    with torch.no_grad():
+        m.model_.value.fill_(0.75)
+    pred = m.predict(x[16:], im[16:])
+    np.testing.assert_allclose(pred, expected.mean_[0] + 0.75 * expected.scale_[0], rtol=0, atol=1e-6)
+    assert pred.shape == (4,) and pred.dtype == np.float64
+    assert m.predict(x[16:17], im[16:17]).shape == (1,)
+
+
+@pytest.mark.parametrize("normalize", [False, True])
+def test_constant_target_and_legacy_mode(fake_tabpfn, normalize, monkeypatch):
+    x, im, _, _ = make_synthetic(12, 32)
+    y = np.full(12, 15000., dtype=np.float64)
+    m = TIMFRegressor(image_weights=None, image_size=32, validation_fraction=0,
+                      n_fold=2, n_estimators=1, epochs=1, batch_size=4,
+                      image_normalization="none", freeze_backbone_bn=False,
+                      conv_adapter_init="random", target_normalization=normalize, device="cpu")
+    class ConstantHead(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.value = torch.nn.Parameter(torch.tensor(0.0))
+        def forward(self, images, tables):
+            return self.value.expand(len(images), 1)
+    monkeypatch.setattr(m, "_build_network", lambda outputs, features: ConstantHead())
+    def check_epoch(model, loader, criterion, optimizer=None):
+        np.testing.assert_array_equal(loader.dataset.labels.numpy(), 0. if normalize else 15000.)
+        if optimizer is not None:
+            optimizer.step()
+        return 0.
+    monkeypatch.setattr(m, "_epoch", check_epoch)
+    m.fit(x[:10], im[:10], y[:10])
+    np.testing.assert_array_equal(m.predict(x[10:], im[10:]), 15000. if normalize else 0.)
+    if normalize:
+        assert m.target_scaler_.scale_[0] == 1.
+    else:
+        assert m.target_scaler_ is None
+
+
+def test_new_option_validation_and_classification_target_unchanged(fake_tabpfn, monkeypatch):
+    calls, _, _ = fake_tabpfn
+    x, im, _, _ = make_synthetic(12, 32)
+    y = np.array([10, 20] * 6)
+    for kwargs, name in [({"target_normalization": "yes"}, "target_normalization"),
+                         ({"conv_adapter_init": "invalid"}, "conv_adapter_init")]:
+        with pytest.raises(ValueError, match=name):
+            TIAdapterClassifier(**kwargs).fit(x, im, y)
+    m = TIAdapterClassifier(image_weights=None, image_size=32, validation_fraction=0,
+                            n_fold=2, n_estimators=1, epochs=1, batch_size=4, device="cpu")
+    m.fit(x[:10], im[:10], y[:10])
+    np.testing.assert_array_equal(next(c[2] for c in calls if c[0] == "fit_transform"), [0, 1] * 5)
+    assert m.target_scaler_ is None
+    assert set(m.predict(x[10:], im[10:])).issubset({10, 20})
