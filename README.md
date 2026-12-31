@@ -6,7 +6,7 @@ A research-oriented Python package for **tabular–image multimodal learning** w
 
 ## Note on TabPFN weights and the published experiments
 
-This implementation uses the current official TabPFN default checkpoint through `model_path="auto"` (TabPFN-3.5 as of December 6, 2026, with TabPFN 10.3.0). The original TI-Adapter experiments used TabPFN-v3. The current package retains the paper's ensemble-concatenation strategy, but uses the updated pretrained weights and official embedding API. Consequently, embedding dimensions, predictive performance and computational costs may differ from the reported results. This repository is an updated implementation rather than an exact reproduction of the original experimental pipeline. See the [official TabPFN releases](https://github.com/PriorLabs/TabPFN/releases) for model updates.
+This implementation uses the current official TabPFN default checkpoint through `model_path="auto"` (TabPFN-3.5 as of December 6, 2026, with TabPFN 10.3.0). The original TI-Adapter experiments used TabPFN-v3. The current package retains the paper's ensemble-concatenation strategy, but uses the updated pretrained weights and official embedding API. Consequently, embedding dimensions, predictive performance and computational costs may differ from the reported results. See the [official TabPFN releases](https://github.com/PriorLabs/TabPFN/releases) for model updates.
 
 ## Installation
 
@@ -17,8 +17,6 @@ python -m pip install .
 # or editable installation for development
 python -m pip install -e '.[dev]'
 ```
-
-The distribution name is `timf-tiadapter`, and the import name is `timf`. Once the corresponding release is available on PyPI, install it with `python -m pip install timf-tiadapter==0.1.4`. For benchmark reproducibility, use the pinned package release or Git commit and record the upstream checkpoint and dependency versions. The project targets `tabpfn>=10.3,<11` and `tabpfn-extensions>=0.6.3,<0.8`; the upstream source and release APIs were checked on 2026-12-06. See [TabPFN](https://github.com/PriorLabs/TabPFN) and [TabPFN embedding examples](https://github.com/PriorLabs/tabpfn-extensions/tree/main/examples/embedding). The local TabPFN implementation is required; the cloud client cannot return embeddings. Dependency resolution and real weight execution still need an online integration test.
 
 ## Quick start
 
@@ -61,7 +59,6 @@ y_pred = reg.predict(X_tab[96:], X_img[96:])
 print(mean_squared_error(y_reg[96:], y_pred))
 ```
 
-Both demos use **independently generated tabular features and synthetic RGB images**; the target combines a tabular signal and an image signal (central square brightness), including their interaction. No real dataset is downloaded. The pretrained model weights are separate downloads. These small demos illustrate the interface; they are not performance benchmarks.
 
 ### Interactive Jupyter demo
 
@@ -208,97 +205,3 @@ In `residual` mode, one adapter follows **each residual block** in the selected 
 
 The original classification script specified cross-entropy, AdamW and StepLR; the original regressor and `train_model` were not supplied. The wrapper completes regression using a single linear output and MSE, and selects checkpoints by validation loss. This is a new documented training implementation, not an assertion that it reproduces the missing original helper. Small final training batches are merged rather than dropping a singleton; this avoids BatchNorm errors and retains rows. No RCLoRA implementation is included in this version because it was absent from the supplied source and not requested.
 
-## Reproducing v0.1.3 behavior
-
-The v0.1.4 defaults change training and input preprocessing, not the model architecture or TabPFN OOF protocol. Results should not be mixed with v0.1.3 leaderboard results. To use the previous behavior, pass these options to any estimator (individually or together):
-
-```python
-legacy_options = dict(
-    image_normalization="none",
-    freeze_backbone_bn=False,
-    conv_adapter_init="random",
-    target_normalization=False,
-    validation_fraction=0.2,
-    refit=False,
-)
-model = TIAdapterClassifier(**legacy_options, model_version="v3.5")
-```
-
-Pin the original upstream dependencies/checkpoints, splits, random seeds and other hyperparameters for reproducible comparisons. The new options are independent so controlled ablations remain possible. No real benchmark improvement is asserted without a rerun.
-
-## Recommended MulTaBench configuration
-
-Start with **TI-Adapter (RCAdapter2)** rather than benchmarking both variants at once. Both support binary/multiclass classification and single-target regression on aligned tabular and raw image inputs. They are predictive models, not precomputed-image encoders. Use the official benchmark split, passing only the training fold to `fit`; the package handles its internal validation. For a full-data benchmark comparison, explicitly use `refit=True` as below; the second training phase and repeated OOF extraction add time. If compute is constrained, start with `refit=False` and compare one setting at a time. Keep the test fold exclusively for `predict` / `predict_proba`.
-
-```python
-from timf import TIAdapterClassifier, TIAdapterRegressor
-
-# Select the class according to the dataset task.
-model = TIAdapterClassifier(
-    fusion="cat",
-    finetune_strategy="residual",
-    adapter_layers=("layer3", "layer4"),  # RCAdapter2: nine residual blocks
-    adapter_hidden_channels=16,
-    tabular_adapter=True,
-    embedding_method="concat", n_fold=10, n_estimators=8,
-    model_version="v3.5",  # explicit checkpoint family; pin resolved deps/checkpoint
-    image_weights="auto",  # torchvision ResNet-50 IMAGENET1K_V2
-    image_size=256, image_normalization="imagenet",
-    freeze_backbone_bn=True, conv_adapter_init="identity",
-    target_normalization=True,
-    cache_images=True, missing_image="error",
-    epochs=100, early_stopping_patience=10,
-    validation_fraction=0.2, refit=True,  # full outer training fold after epoch selection
-    batch_size=32, device="cuda", random_state=42,
-)
-# model.fit(X_tabular_train, image_paths_train, y_train)
-# probabilities = model.predict_proba(X_tabular_test, image_paths_test)
-# regression: use TIAdapterRegressor(...), then predict(...)
-```
-
-TIMF can be added later using `TIMFClassifier` / `TIMFRegressor` with `fusion="cat"` and `finetune_strategy="fully"` (no tabular adapter). Use the same evaluation settings for both. Follow the benchmark's seed policy and explicitly pin dependency versions and weights. `model_version="v3.5"` is shown to avoid silently changing the checkpoint family with future upstream defaults, rather than claiming the configuration reproduces the paper's TabPFN-v3 results. TabPFN and image-data processing costs must be included when evaluating total fit/predict efficiency. The cache reduces repeated I/O and resizing, not the OOF embedding cost or the visual training FLOPs. Cache speedup has not been measured on MulTaBench. 
-
-## Development and publication
-
-```bash
-# Offline unit/CPU smoke tests (no pretrained weights required)
-python -m pytest -q -m 'not integration'
-
-# Real TabPFN tests (requires dependencies, licensed checkpoint access and RAM/VRAM)
-TIMF_REAL_TEST=1 TIMF_TEST_DEVICE=cuda python -m pytest -q -m integration
-# Optional: set TIMF_CLF_PATH and TIMF_REG_PATH to local TabPFN checkpoints.
-
-# Build distributions for installation or eventual PyPI publication
-python -m build
-python -m twine check dist/*
-```
-
-The GitHub Actions workflow runs offline CPU tests and builds the distribution. The package source is MIT-licensed (see [LICENSE](LICENSE)); pretrained weights, dependencies and datasets are separately distributed under their respective terms. GitHub-ready does not mean the repository has been pushed or the package published. To publish the source to an existing repository, copy the contents of this source directory into a fresh clone, preserve any existing tutorials and repository-specific metadata, review the changes, then commit and push. For a new repository, after creating it on GitHub:
-
-```bash
-git init
-git add .
-git commit -m "Initial TIMF and TI-Adapter package"
-git branch -M main
-git remote add origin https://github.com/YOUR_USERNAME/YOUR_REPO.git
-git push -u origin main
-```
-
-### Source tree
-
-```text
-src/timf/
-    __init__.py       # Public API
-    estimators.py     # sklearn-style fit/predict + optimization
-    embedding.py      # Native TabPFN embedding API and aggregation
-    vision.py         # ResNet, embedding and residual-block adapters
-    fusion.py         # Cat, Sum, Max, DAFT
-    models.py         # TIMF/TIAdapter PyTorch networks
-    data.py           # Image preprocessing, CPU cache and aligned datasets
-    synthetic.py      # Paired synthetic dataset
-examples/
-    synthetic_demo.ipynb
-tests/               # Offline and opt-in real integration tests
-```
-
-See [CHANGELOG.md](CHANGELOG.md) and [VALIDATION.md](VALIDATION.md) for specific changes and test status.
